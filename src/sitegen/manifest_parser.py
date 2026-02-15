@@ -11,6 +11,17 @@ ASSET_RE = re.compile(
     r"^- `([^`]+)` \(type: ([^,]+), mode: ([^)]+)\)\s*$", re.MULTILINE
 )
 KV_RE = re.compile(r"^([a-zA-Z_][a-zA-Z0-9_]*)\s*:\s*(.*)$")
+ALLOWED_LAYOUTS = {
+    "auto",
+    "hero",
+    "columns",
+    "text-2col",
+    "text-only",
+    "media-only",
+    "grid-2x1",
+    "grid-2x2",
+}
+ALLOWED_PAGE_HEIGHT_MODES = {"viewport", "content"}
 
 
 def _extract_fenced_block(section: str, heading: str, kind: str) -> str:
@@ -31,6 +42,15 @@ def _extract_subsection(section: str, heading: str) -> str:
     )
     match = pattern.search(section)
     return match.group(1).strip() if match else ""
+
+
+def _extract_markdown_section(section: str, heading: str) -> str:
+    fenced = _extract_fenced_block(section, heading, "markdown")
+    if fenced:
+        return fenced
+    # Fallback for manually edited manifests without fenced markdown blocks.
+    raw = _extract_subsection(section, heading)
+    return raw.strip()
 
 
 def _parse_simple_yaml_map(yaml_text: str) -> dict[str, str]:
@@ -59,21 +79,74 @@ def _parse_instructions(yaml_text: str) -> SiteSlideInstructions:
         except (ValueError, SyntaxError):
             overrides = {}
 
+    layout_hint = values.get("layout_hint", "auto").strip().lower()
+    if layout_hint in {"media-left", "media-right"}:
+        layout_hint = "columns"
+    if layout_hint not in ALLOWED_LAYOUTS:
+        layout_hint = "auto"
+
+    page_height_mode: str | None = None
+    if "page_height_mode" in values:
+        candidate = values["page_height_mode"].strip().lower()
+        if candidate in ALLOWED_PAGE_HEIGHT_MODES:
+            page_height_mode = candidate
+
+    image_max_height_vh: int | None = None
+    if "image_max_height_vh" in values:
+        raw_image_max_height = values["image_max_height_vh"].strip()
+        try:
+            image_max_height_vh = max(20, min(95, int(raw_image_max_height)))
+        except ValueError:
+            image_max_height_vh = None
+
     return SiteSlideInstructions(
         asset_mode=values.get("asset_mode", "keep"),
-        layout_hint=values.get("layout_hint", "auto"),
+        layout_hint=layout_hint,
+        page_height_mode=page_height_mode,
+        image_max_height_vh=image_max_height_vh,
         asset_overrides=overrides,
     )
 
 
-def _parse_defaults(manifest_text: str) -> tuple[str, str]:
+def _parse_layout_metadata(yaml_text: str) -> tuple[str | None, dict[str, str]]:
+    if not yaml_text:
+        return None, {}
+    values = _parse_simple_yaml_map(yaml_text)
+    suggested = values.get("suggested_layout_hint")
+    if suggested:
+        suggested = suggested.strip().lower()
+    return suggested, values
+
+
+def _parse_defaults(manifest_text: str) -> tuple[str, str, str, int]:
     pattern = re.compile(r"^## defaults\s*\n```yaml\n(.*?)\n```", re.MULTILINE | re.DOTALL)
     match = pattern.search(manifest_text)
     if not match:
-        return "keep", "auto"
+        return "keep", "auto", "viewport", 60
     defaults = _parse_simple_yaml_map(match.group(1).strip())
-    return defaults.get("default_asset_mode", "keep"), defaults.get(
-        "default_layout_hint", "auto"
+
+    default_layout_hint = defaults.get("default_layout_hint", "auto").strip().lower()
+    if default_layout_hint not in ALLOWED_LAYOUTS:
+        default_layout_hint = "auto"
+
+    default_page_height_mode = defaults.get(
+        "default_page_height_mode", "viewport"
+    ).strip().lower()
+    if default_page_height_mode not in ALLOWED_PAGE_HEIGHT_MODES:
+        default_page_height_mode = "viewport"
+
+    default_image_max_height_vh = 60
+    raw_image_max_height = defaults.get("default_image_max_height_vh", "60").strip()
+    try:
+        default_image_max_height_vh = max(20, min(95, int(raw_image_max_height)))
+    except ValueError:
+        default_image_max_height_vh = 60
+
+    return (
+        defaults.get("default_asset_mode", "keep"),
+        default_layout_hint,
+        default_page_height_mode,
+        default_image_max_height_vh,
     )
 
 
@@ -130,7 +203,12 @@ def parse_manifest(manifest_path: Path, verbose: bool = False) -> SiteManifestRe
     )
     source_file = source_match.group(1) if source_match else ""
     generated_at_utc = generated_match.group(1) if generated_match else ""
-    default_asset_mode, default_layout_hint = _parse_defaults(text)
+    (
+        default_asset_mode,
+        default_layout_hint,
+        default_page_height_mode,
+        default_image_max_height_vh,
+    ) = _parse_defaults(text)
 
     slide_matches = list(SLIDE_RE.finditer(text))
     slides: list[SiteSlideRecord] = []
@@ -141,10 +219,13 @@ def parse_manifest(manifest_path: Path, verbose: bool = False) -> SiteManifestRe
 
         index = int(match.group(1))
         dir_name = match.group(2)
-        content_md = _extract_fenced_block(section, "content_markdown", "markdown")
-        notes_md = _extract_fenced_block(section, "speaker_notes", "markdown")
+        header_md = _extract_markdown_section(section, "header_markdown")
+        content_md = _extract_markdown_section(section, "content_markdown")
+        notes_md = _extract_markdown_section(section, "speaker_notes")
         instructions_block = _extract_fenced_block(section, "instructions", "yaml")
         instructions = _parse_instructions(instructions_block)
+        layout_metadata_block = _extract_fenced_block(section, "layout_metadata", "yaml")
+        suggested_layout_hint, layout_metadata = _parse_layout_metadata(layout_metadata_block)
         assets_text = _extract_subsection(section, "assets")
         warnings_text = _extract_subsection(section, "warnings")
         assets = _parse_assets(dir_name, assets_text)
@@ -157,11 +238,14 @@ def parse_manifest(manifest_path: Path, verbose: bool = False) -> SiteManifestRe
             SiteSlideRecord(
                 index=index,
                 dir_name=dir_name,
+                header_markdown=header_md,
                 content_markdown=content_md,
                 speaker_notes=notes_md,
                 assets=assets,
                 warnings=warnings,
                 instructions=instructions,
+                suggested_layout_hint=suggested_layout_hint,
+                layout_metadata=layout_metadata,
             )
         )
 
@@ -170,5 +254,7 @@ def parse_manifest(manifest_path: Path, verbose: bool = False) -> SiteManifestRe
         generated_at_utc=generated_at_utc,
         default_asset_mode=default_asset_mode,
         default_layout_hint=default_layout_hint,
+        default_page_height_mode=default_page_height_mode,
+        default_image_max_height_vh=default_image_max_height_vh,
         slides=slides,
     )

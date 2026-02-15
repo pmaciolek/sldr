@@ -8,6 +8,9 @@ from pathlib import Path
 
 from src.extractors.assets import export_slide_assets
 from src.extractors.pptx_reader import (
+    estimate_layout_metadata,
+    extract_shape_metadata,
+    extract_slide_header_markdown,
     extract_slide_markdown,
     extract_slide_warnings,
     extract_speaker_notes,
@@ -71,19 +74,29 @@ def convert(input_path: Path, output_dir: Path, overwrite: bool, verbose: bool) 
         # Ensure slide folders exist even when no assets are extracted.
         (output_dir / dir_name).mkdir(parents=True, exist_ok=True)
 
+        header_markdown = extract_slide_header_markdown(slide)
         content_markdown = extract_slide_markdown(slide)
         speaker_notes = extract_speaker_notes(slide)
         warnings = extract_slide_warnings(slide)
+        shape_metadata = extract_shape_metadata(slide)
+        layout_metadata = estimate_layout_metadata(
+            slide,
+            shape_metadata,
+            slide_width=getattr(presentation, "slide_width", None),
+        )
         assets = assets_by_slide.get(index, [])
 
         slides.append(
             SlideRecord(
                 index=index,
                 dir_name=dir_name,
+                header_markdown=header_markdown,
                 content_markdown=content_markdown,
                 speaker_notes=speaker_notes,
                 assets=assets,
                 warnings=warnings,
+                shape_metadata=shape_metadata,
+                layout_metadata=layout_metadata,
             )
         )
 

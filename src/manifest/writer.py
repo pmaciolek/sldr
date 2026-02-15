@@ -20,24 +20,48 @@ def _slide_section(slide) -> str:
         else "- _No assets extracted_"
     )
 
-    warnings_lines = (
-        "\n".join(f"- {item}" for item in slide.warnings)
-        if slide.warnings
-        else "- _None_"
-    )
-
     instructions_block = _fenced_block(
         "yaml",
         "\n".join(
             [
                 "asset_mode: keep",
                 "layout_hint: auto",
+                "page_height_mode: viewport",
+                "image_max_height_vh: 60",
                 "asset_overrides: {}",
             ]
         ),
     )
+    header_block = _fenced_block("markdown", slide.header_markdown)
     content_block = _fenced_block("markdown", slide.content_markdown)
     notes_block = _fenced_block("markdown", slide.speaker_notes)
+    layout_metadata_block = _fenced_block(
+        "yaml",
+        "\n".join(
+            [
+                (
+                    f"suggested_layout_hint: {slide.layout_metadata.suggested_layout_hint}"
+                    if slide.layout_metadata
+                    else "suggested_layout_hint: auto"
+                ),
+                (
+                    f"extracted_text_count: {slide.layout_metadata.text_count}"
+                    if slide.layout_metadata
+                    else "extracted_text_count: 0"
+                ),
+                (
+                    f"extracted_image_count: {slide.layout_metadata.image_count}"
+                    if slide.layout_metadata
+                    else "extracted_image_count: 0"
+                ),
+                (
+                    f"dominant_image_side: {slide.layout_metadata.dominant_image_side}"
+                    if slide.layout_metadata
+                    else "dominant_image_side: none"
+                ),
+            ]
+        ),
+    )
 
     return "\n".join(
         [
@@ -45,6 +69,9 @@ def _slide_section(slide) -> str:
             "",
             "### instructions",
             instructions_block,
+            "",
+            "### header_markdown",
+            header_block,
             "",
             "### content_markdown",
             content_block,
@@ -55,8 +82,8 @@ def _slide_section(slide) -> str:
             "### assets",
             assets_lines,
             "",
-            "### warnings",
-            warnings_lines,
+            "### layout_metadata",
+            layout_metadata_block,
         ]
     )
 
@@ -68,6 +95,8 @@ def build_manifest_markdown(deck: DeckRecord) -> str:
             [
                 f"default_asset_mode: {deck.defaults.default_asset_mode}",
                 f"default_layout_hint: {deck.defaults.default_layout_hint}",
+                f"default_page_height_mode: {deck.defaults.default_page_height_mode}",
+                f"default_image_max_height_vh: {deck.defaults.default_image_max_height_vh}",
             ]
         ),
     )
